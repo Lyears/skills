@@ -4,7 +4,8 @@
 
 | Skill | 用途 |
 | --- | --- |
-| [openclash-subconverter-extended](openclash-subconverter-extended/SKILL.md) | 在 OpenWrt/Kwrt 上安装、升级和排查 SubConverter-Extended，保留官方 IPK 升级前的配置，并配置 OpenClash 的本地订阅转换与 Mihomo Proxy Provider。 |
+| [openclash-subconverter-extended](openclash-subconverter-extended/SKILL.md) | 在 OpenWrt/Kwrt 上安装、升级、调优和排查 OpenClash、Mihomo、SubConverter-Extended 与 AdGuard Home（含旁路由调优、Fake-IP/DNS 防泄露、多 Provider 流量分级与 TLS/403 排障）。 |
+| [home-wifi-network-diagnostics](home-wifi-network-diagnostics/SKILL.md) | 针对家庭 Wi-Fi、局域网多级 NAT 与 Bufferbloat 进行严格串行基准测速、透明代理避坑诊断及路由器无线信道/160 MHz 调优。 |
 
 ## 在 Codex 中使用
 

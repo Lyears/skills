@@ -56,3 +56,23 @@ For a conversion test, read source addresses from the matching OpenClash UCI `co
 `GET /version` returns an HTML page in v1.10.4. For a concise version check, inspect the `Server` header with `curl -fsSI http://127.0.0.1:25500/version` or read package/build metadata rather than dumping the page.
 
 Keep the upgrade backup through these checks. When the user authorizes cleanup after a successful upgrade, delete only that upgrade's named backup directory and verify it is absent. Remove temporary subscription inputs, test output, downloaded packages, and temporary SSH helpers as applicable. Do not delete older or unrelated backups as part of this cleanup.
+
+## Upgrade OpenClash alongside the converter
+
+Use the official release that matches the router's package manager. Install and verify each package separately to keep failures isolated. Read the IPK control files, especially `preinst`, `postinst`, and `postrm`. Some OpenClash packages stage configuration in fixed `/tmp` paths and delete service directories during removal. If an earlier attempt left staging files there, identify their owner and archive stale files before starting a fresh transaction.
+
+In addition to the configuration archive, save the exact previous OpenClash IPK when available and a separate archive of its installed package payload. Use the installed package file list to capture actual files and symlinks, including local controller changes. Capture the active source and encrypted runtime, hidden or custom overwrite files, local proxy credentials, Provider caches, selector state, the current Mihomo binary, and relevant DNS/firewall UCI files. Store the archives with root-only access. A downgrade package may be a different build from the router's firmware package even when the main version is the same.
+
+If the active YAML is AGE encrypted, verify that the new release's YAML extension can decrypt it using the matching release's UCI helpers and the existing keys. Keep the original YAML basename for lookup of its keys. Validate temporary decrypted input in a private directory and remove it afterward. Validate the existing overwrite hook and its expected post-regeneration behavior. Keep the core binary in place when only updating the plugin.
+
+### Wait for forwarding and verify from a client
+
+Mihomo's controller can accept requests while OpenClash is still programming forwarding rules or restarting dnsmasq. Poll within a bounded startup window for the controller, the firewall hooks used by the router's actual forwarding mode, and the DNS listener. On nftables, inspect the active chains and hooks. On a different firewall backend, use its corresponding readiness checks. Check the startup log for completion and capture the failed step if any check times out.
+
+Once startup settles, verify the active configuration, expected Provider membership, user selections, and relevant custom policy. Compare the preserved Provider cache hashes if refreshing them was outside scope. Check LuCI through its normal HTTP service and test DNS plus one proxied HTTPS request from a LAN client. An unauthenticated LuCI response can be HTTP 403 and still serve its login form. Read the response content to distinguish that normal authentication flow from a 500 or a missing page.
+
+### Recover a partial rollback
+
+Check the installed version, package files, process, and forwarding rules separately. A package database that reports the previous version can coexist with missing shell helpers, LuCI files, and a stopped proxy. If downgrade reports missing paths, restore the saved old package payload as well as the matching configuration. Restore any affected DNS and firewall UCI, then start OpenClash and reload the web server actually installed on that router. Verify both the LuCI login page and client DNS/HTTPS before retrying.
+
+In the 2026-11-19 Kwrt case, the initial upgrade passed controller and configuration checks, then triggered a rollback before forwarding readiness had been confirmed. The failure command was not retained. The downgrade reported the old version while a required OpenClash helper was missing. Restoring the saved payload and configuration recovered both services. Waiting for the controller and nftables rules on the next attempt, then testing from a client, verified OpenClash `0.48.002` and SubConverter-Extended `1.11.7-r0`. The two Provider caches remained usable, including the stale cache of the source returning HTTP 403. The lesson is to verify both stages of readiness and keep a file-level recovery path.
