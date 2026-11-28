@@ -8,6 +8,9 @@
   1. Back up `/etc/openclash/custom/openclash_custom_overwrite.sh` and `/etc/config/openclash`.
   2. Validate syntax first: `sh -n /etc/openclash/custom/openclash_custom_overwrite.sh` and pipe the embedded Ruby block to `ruby -c`.
   3. Delete only the cached runtime file `/etc/openclash/<config>.yaml` (never the source under `/etc/openclash/config/`), then run `/etc/init.d/openclash restart`.
+- **Inspecting AGE-encrypted runtime YAML & pruning orphaned rule-providers**:
+  - OpenClash encrypts runtime YAML files with AGE; load them via `ruby -ryaml -rYAML -I /usr/share/openclash` (plain `YAML.load_file` returns empty sections).
+  - After changing upstream templates or rule-providers, prune orphaned legacy files in `/etc/openclash/rule_provider/` that are no longer referenced by the active config (BusyBox `find` lacks `-delete`; use `-exec rm -f {} +`).
 
 ## Single-arm bypass gateway kernel and firewall tuning
 

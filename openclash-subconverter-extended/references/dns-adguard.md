@@ -39,9 +39,40 @@ Keep log queries scoped to your own probes or export only aggregated timing and 
   - Set `enable_dnssec: false` when the sole upstream is Mihomo Fake-IP (Fake-IP responses cannot carry valid DNSSEC signatures).
   - Default `ratelimit: 100` with `ratelimit_subnet_len_ipv4: 24` puts the entire `/24` LAN into one shared bucket; on a trusted home LAN, set `ratelimit: 0` or add the forwarding router IP to `ratelimit_whitelist`.
   - Avoid plaintext domestic `fallback_dns` entries (such as `tcp://114.114.114.114`) so overseas queries cannot leak during brief Mihomo restarts.
-- **Close the TCP port 53 leak**:
-  - OpenWrt's default `table inet dnsmasq` hijack rule intercepts `udp dport 53` only. Add TCP port 53 hijack rules in `/etc/openclash/custom/openclash_custom_firewall_rules.sh`, keeping IPv4 and IPv6 as **two separate rules** (nftables rejects combining `meta nfproto { ipv4, ipv6 }` with IPv4-only `ip saddr`):
-    - `ip saddr != <adguard_ip> tcp dport 53 counter redirect to :53 comment "DNSMASQ TCP4 HIJACK"`
-    - `meta nfproto ipv6 tcp dport 53 counter redirect to :53 comment "DNSMASQ TCP6 HIJACK"`
-  - Verify both UDP and TCP probes (`dig @1.1.1.1 example.com A` and `+tcp`) return local Fake-IPs.
+- **Close the TCP port 53 leak in a dedicated nftables table (not `table inet dnsmasq`)**:
+  - OpenWrt's default `table inet dnsmasq` hijack rule intercepts `udp dport 53` only, **and `/etc/init.d/dnsmasq` destroys and recreates `table inet dnsmasq` on every reload**—any custom TCP 53 rules inserted into `table inet dnsmasq` will silently vanish after a `dnsmasq` reload.
+  - Instead, define a dedicated table (e.g., `table inet openclash_dns_guard`) atomically via `nft -f -` (`table inet ...` + `delete table inet ...` + `table inet ... { ... }`) in `/etc/openclash/custom/openclash_custom_firewall_rules.sh` (automatically re-applied on OpenClash starts and `fw4` reloads via `/var/etc/openclash.include`). Keep IPv4 and IPv6 as **two separate rules** (nftables rejects combining `meta nfproto { ipv4, ipv6 }` with IPv4-only `ip saddr`):
+    - `ip saddr != <adguard_ip> tcp dport 53 counter redirect to :53 comment "OC TCP4 DNS HIJACK"`
+    - `meta nfproto ipv6 tcp dport 53 counter redirect to :53 comment "OC TCP6 DNS HIJACK"`
+  - Note: OpenClash runs `set_firewall` asynchronously after core startup; wait a few seconds after API readiness before checking the guard table. Verify both UDP and TCP probes (`dig @1.1.1.1 example.com A` and `+tcp`) return local Fake-IPs.
 - **Domestic direct DNS**: Prefer responsive domestic resolvers (`223.5.5.5#DIRECT`, `119.29.29.29#DIRECT`) over slow or ICMP-dropped legacy servers.
+
+## Three-layer ad-blocking and anti-bypass hardening
+
+Avoid duplicating giant domain adlists in both AdGuard Home and Mihomo. Split responsibilities across three complementary layers so domain filtering stays observable/reversible in AdGuard while bypass channels (HTTPDNS, DoT, hardcoded IPs) are sealed at the router:
+
+1. **Layer 1 — AdGuard Home (primary domain filter & log hygiene)**:
+   - A single default Western list (`AdGuard DNS filter`) misses domestic mobile app splash ads, OEM telemetry, and HTTPDNS endpoints. Curate a compact, low-false-positive combination rather than stacking overlapping megafilters:
+     - **Balanced baseline**: `AdGuard DNS filter` + `AWAvenue Ads Rule` (lightweight mobile splash/domestic SDK list) + `HaGeZi Multi NORMAL` (broad ad/tracker/telemetry with minimal breakage).
+     - **Stricter tier (optional)**: swap `HaGeZi Multi NORMAL` for `HaGeZi Multi Pro` and add `Anti-AD`.
+   - Sample recent `querylog.json` to find environment-specific leaks (for example, domestic HTTPDNS domains `pdns.dnspod.cn`, `httpdns.alicdn.com`, `httpdns-api.aliyuncs.com`, `dig.bdurl.net`, or persistent app telemetry) and block them cleanly in `user_rules` so they resolve to `0.0.0.0` before ever leaving the LAN.
+   - **Querylog bloat prevention**: Busy LANs (~300k queries/day) grow `querylog.json` to multiple gigabytes under a `90d` retention window. Set `querylog.interval: 7d`, `statistics.interval: 7d` (or `30d`), and `filters_update_interval: 12`, then remove oversized rotated `querylog.json*` files while the container is stopped.
+2. **Layer 2 — OpenClash / Mihomo (`openclash_custom_overwrite.sh` traffic-layer backstop)**:
+   - Add `GEOSITE,category-httpdns-cn,REJECT` (included in Loyalsoldier `GeoSite.dat`) and `DST-PORT,853,REJECT` **above** broad domestic `DIRECT` rules (such as vendor `GEOSITE` rules) so vendor HTTPDNS domains are not short-circuited to `DIRECT`.
+   - Confirm neither AdGuard Home nor Mihomo itself uses `tls://` port 853 upstreams before blocking `DST-PORT,853`.
+   - Prefer `REJECT` over `REJECT-DROP` so mobile apps fail fast instead of stalling on ad timeouts.
+3. **Layer 3 — Dedicated nftables guard table (`china_ip_route='1'` backstop)**:
+   - **Critical interaction with `china_ip_route='1'`**: Because mainland China IPs bypass Mihomo in kernel space, LAN traffic to domestic DoT servers (e.g., `223.5.5.5:853`) and hardcoded domestic HTTPDNS IPs (`203.107.1.1`, `119.29.29.98`, `119.29.29.99` on TCP 80/443) **never enters Mihomo** and traverses the kernel `forward` chain directly.
+   - Add a `forward` filter chain (`priority filter - 5`) inside `table inet openclash_dns_guard` (excluding `<adguard_ip>`):
+     - `ip saddr != <adguard_ip> meta l4proto { tcp, udp } th dport 853 counter reject comment "OC BLOCK DOT4 853"`
+     - `meta nfproto ipv6 meta l4proto { tcp, udp } th dport 853 counter reject comment "OC BLOCK DOT6 853"`
+     - `ip saddr != <adguard_ip> ip daddr { 119.29.29.98, 119.29.29.99, 203.107.1.1 } tcp dport { 80, 443 } counter reject comment "OC BLOCK HTTPDNS IP"`
+   - Use `forward` (not `prerouting`) because nftables only permits `reject` in `input`/`forward`/`output`, and restrict HTTPDNS IP rules to TCP 80/443 without touching DNS port 53 resolvers (e.g., `119.29.29.29:53`).
+
+### End-to-end verification checklist
+
+- **Domain blocking**: `dig +short` against known ad, telemetry, and HTTPDNS domains returns `0.0.0.0` (or the configured blocking mode).
+- **UDP/TCP 53 hijack**: both `dig @1.1.1.1` and `dig +tcp @1.1.1.1` return local Fake-IPs and increment `OC TCP4 DNS HIJACK`.
+- **Domestic DoT & hardcoded HTTPDNS IPs**: `nc -z -w 3 223.5.5.5 853` and `curl -sI --max-time 3 https://203.107.1.1/` are refused immediately and increment the `forward` chain counters.
+- **Overseas DoT (Redirect-mode trap)**: `nc -z 1.1.1.1 853` can falsely report `succeeded` under OpenClash Redirect mode because the local proxy listener completes the TCP handshake before Mihomo applies `DST-PORT,853,REJECT`. Verify with `openssl s_client -connect 1.1.1.1:853` and confirm an immediate reset (`errno=54` / no peer certificate).
+- **Zero-breakage check**: probe key domestic and overseas endpoints (HTTP 200/204) after applying rules.
