@@ -16,6 +16,7 @@
   2. Turn off `TWT` power-saving mode for latency-sensitive desktop clients; place 2.4 GHz on a non-overlapping channel (`1`, `6`, or `11` at `20 MHz`).
   3. First test moving 5 GHz away from congested channels (e.g., to DFS channel `52` at `80 MHz`, waiting ~60s for DFS CAC) and benchmark.
   4. Next A/B test `160 MHz` (`160/80/40/20MHz`) on that channel. Keep `160 MHz` only if throughput and loaded responsiveness improve without sustained jitter, packet loss, or interface error growth (`Ierrs`/`Oerrs`/`Drop`); otherwise revert to `80 MHz`.
+- **Know when wireless tuning has hit its ceiling**: Once 5 GHz is stable on a clean `160 MHz` channel with `< 1 ms` gateway ping stddev, `0%` packet loss, high burst MCS, and `networkQuality -s` downlink saturating the ISP tier, further wireless tweaks yield diminishing returns—meaningful gains from that point require wired Ethernet for desktops (eliminating `awdl0` periodic scans) or the bridge-mode + CAKE SQM topology upgrade.
 
 ## Bufferbloat and QoS reality check
 

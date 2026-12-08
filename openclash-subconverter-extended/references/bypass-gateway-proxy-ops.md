@@ -56,3 +56,7 @@
    - Route `DOMAIN-SUFFIX,<panel_domain>` to a dedicated `url-test` probing `https://<panel_domain>/` with `expected-status: '200/301/302'` so exit IPs blocked by Cloudflare WAF (`403`) are excluded automatically.
 4. **Stale / `403` Provider fetches**:
    - Check `updatedAt`, dead-node ratios, and `/tmp/openclash.log` for `pull error: 403`. Probe with redacted `curl` to separate invalid/rotated tokens from User-Agent or WAF blocks, and never delete the working local cache YAML until a fresh pull succeeds.
+5. **Separating local DNS regressions from peak-hour proxy congestion**:
+   - Whenever a user reports "proxy feels slow after a DNS change," run `curl -s -o /dev/null -w "dns=%{time_namelookup}s tls=%{time_appconnect}s ttfb=%{time_starttransfer}s total=%{time_total}s"` plus direct `dig` timings first to rule out local DNS/Wi-Fi, then trigger `GET /providers/proxies/<provider>/healthcheck` on Mihomo to inspect live alive ratios and per-node latency (evening peak congestion can push even premium lines from ~180 ms to 700–1300 ms).
+6. **High-volume STUN query storms (`100k+/day`)**:
+   - If AdGuard logs show a single STUN host (e.g., `stun.l.google.com`) dominating query counts, check `/proc/net/nf_conntrack` on the router for `dport=19302` or `dport=3478` to pinpoint the exact source IP. A common cause is `fake-ip-filter` resolving real overseas STUN IPs while a downloader's `sub-rule` routes non-standard ports `DIRECT`, leaving every UDP `19302` probe `[UNREPLIED]` and triggering an endless DNS retry loop.

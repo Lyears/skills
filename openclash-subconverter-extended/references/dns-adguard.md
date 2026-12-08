@@ -46,6 +46,9 @@ Keep log queries scoped to your own probes or export only aggregated timing and 
     - `meta nfproto ipv6 tcp dport 53 counter redirect to :53 comment "OC TCP6 DNS HIJACK"`
   - Note: OpenClash runs `set_firewall` asynchronously after core startup; wait a few seconds after API readiness before checking the guard table. Verify both UDP and TCP probes (`dig @1.1.1.1 example.com A` and `+tcp`) return local Fake-IPs.
 - **Domestic direct DNS**: Prefer responsive domestic resolvers (`223.5.5.5#DIRECT`, `119.29.29.29#DIRECT`) over slow or ICMP-dropped legacy servers.
+- **Audit `dnsmasq` against silent upstream leaks (`noresolv='0'` + `allservers='1'`)**:
+  - When OpenClash uses `enable_redirect_dns='0'`, check `/var/etc/dnsmasq.conf.*` and `uci show dhcp.@dnsmasq[0]` after any restart. If `noresolv='0'` and `resolvfile='/tmp/resolv.conf.d/resolv.conf.auto'` (pointing at the main router/ISP DNS) remain alongside `allservers='1'`, `dnsmasq` races AdGuard against the upstream router—causing intermittent ad-block bypasses and poisoned overseas answers on devices still querying the router.
+  - Hardening baseline: set `dhcp.@dnsmasq[0].noresolv='1'`, delete `dhcp.@dnsmasq[0].resolvfile`, set `dhcp.@dnsmasq[0].allservers='0'`, remove any stale `min_ttl` (which would pin Fake-IPs for hours if caching were ever enabled), and ensure `openclash.config.dnsmasq_noresolv='1'` so OpenClash restarts do not revert it. Verify with 10 consecutive `dig @<router_ip>` probes (0 poisoned IPs, 0 ad-block misses).
 
 ## Three-layer ad-blocking and anti-bypass hardening
 
@@ -76,3 +79,20 @@ Avoid duplicating giant domain adlists in both AdGuard Home and Mihomo. Split re
 - **Domestic DoT & hardcoded HTTPDNS IPs**: `nc -z -w 3 223.5.5.5 853` and `curl -sI --max-time 3 https://203.107.1.1/` are refused immediately and increment the `forward` chain counters.
 - **Overseas DoT (Redirect-mode trap)**: `nc -z 1.1.1.1 853` can falsely report `succeeded` under OpenClash Redirect mode because the local proxy listener completes the TCP handshake before Mihomo applies `DST-PORT,853,REJECT`. Verify with `openssl s_client -connect 1.1.1.1:853` and confirm an immediate reset (`errno=54` / no peer certificate).
 - **Zero-breakage check**: probe key domestic and overseas endpoints (HTTP 200/204) after applying rules.
+
+## Placement, direct-client cutover, and MosDNS trade-offs
+
+- **NAS Docker vs. soft-router placement (All-in-One hosts)**:
+  - When OpenWrt runs as a VM on the same NAS host (e.g., Unraid) and has a small `/overlay` (e.g., `< 1 GB`), keep AdGuard Home in a NAS macvlan Docker container rather than moving it onto OpenWrt. Same-host placement gives no extra hardware fault isolation, while keeping AdGuard on NAS storage prevents querylogs/filter lists from filling `/overlay` and preserves config across firmware upgrades.
+- **Per-client visibility without touching main-router DHCP**:
+  - For clients using manual bypass-gateway Wi-Fi settings, keep `Gateway = <router_ip>` and point `DNS = <adguard_ip>` only (omit `<router_ip>` as secondary DNS to avoid OS fallback polling). This removes one hop (`client -> AdGuard -> Mihomo`), exposes per-device query/block stats in AdGuard, and still preserves `<router_ip>` UDP/TCP 53 hijack as a backstop for apps with hardcoded public DNS.
+  - **Pre-cutover prerequisite — migrate local custom domains first**: Before pointing any client directly to AdGuard, inspect `uci show dhcp` for custom `domain` entries. Without matching entries in AdGuard `filtering.rewrites` (wildcard or exact) plus `[/lan/]<router_ip>:53` in `dns.upstream_dns` (safe when `dnsmasq` sets `local='/lan/'`), local domains forwarded to Mihomo will receive `198.18.x.x` Fake-IPs and break. Verify both `A` and `AAAA` directly against `<adguard_ip>` before cutover.
+  - **Do not point the NAS host itself at its own macvlan AdGuard container**: Keep the NAS host (and inherited Docker containers) pointing at `<router_ip>` to avoid boot-time chicken-and-egg DNS deadlocks before Docker starts and macvlan host-access isolation issues.
+- **When NOT to add MosDNS**:
+  - Community 4-layer tutorials (`dnsmasq -> AdGuardHome -> MosDNS -> OpenClash`) typically strip OpenClash down to `GEOIP,CN,DIRECT` + `MATCH,Proxy` while disabling subscription auto-updates and sniffing. If the router already runs Mihomo `Fake-IP` + `respect-rules: true` + `china_ip_route='1'` with fine-grained multi-provider rules (AI pinning, streaming quota steering, `sub-rules`), overseas Fake-IP queries already avoid domestic DNS leaks and domestic traffic already bypasses the proxy in kernel space—adding MosDNS adds maintenance overhead and `/overlay` pressure without meaningful gain.
+
+## Diagnosing filter false positives
+
+- **Classic symptom — "fails on Wi-Fi on first launch, works on cellular, then keeps working back on Wi-Fi"**:
+  - Strongly indicates an app's first-run device-integrity/attestation or config-bootstrap endpoint was blocked by a DNS filter, while cellular bypassed AdGuard and cached the session token locally (e.g., `HaGeZi Multi NORMAL` blocking `tdid.m.qq.com` and `appsupport.qq.com` breaks QQ Security Center's initial token fetch and triggers rapid `AAAA` retry loops).
+  - **Triage**: Filter `querylog.json` by the affected client's IP within the exact second-level launch window, inspect `IsFiltered: true` hits adjacent to the app's primary domain, and add targeted exceptions (`@@||<domain>^`) in AdGuard `user_rules` rather than disabling the entire blocklist.
